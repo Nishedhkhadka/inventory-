@@ -154,7 +154,27 @@ export const getSale = async (req, res) => {
  */
 export const getSaleLogs = async (req, res) => {
   try {
-    const logs = await AuditLog.find({ entityId: req.params.id }).sort({ createdAt: -1 });
+    const targetSale = await Sale.findById(req.params.id).select("orderId");
+
+    if (!targetSale || !targetSale.orderId) {
+      const logs = await AuditLog.find({ entityId: req.params.id }).sort({ createdAt: -1 });
+      return res.json(logs);
+    }
+
+    const baseOrderId = targetSale.orderId.split("-line-")[0];
+    const escapedBase = baseOrderId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const orderGroupRegex = new RegExp(`^${escapedBase}(-line-\\d+)?$`);
+
+    const groupSales = await Sale.find({ orderId: orderGroupRegex }).select("_id");
+    const groupSaleIds = groupSales.map((s) => s._id);
+
+    const logs = await AuditLog.find({
+      $or: [
+        { entityId: { $in: groupSaleIds.length ? groupSaleIds : [req.params.id] } },
+        { orderId: orderGroupRegex },
+      ],
+    }).sort({ createdAt: -1 });
+
     res.json(logs);
   } catch (err) {
     res.status(500).json({ message: err.message });
