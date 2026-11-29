@@ -10,6 +10,7 @@ const businessProfileSchema = new mongoose.Schema(
     email: { type: String, default: "" },
     website: { type: String, default: "" },
     invoiceNote: { type: String, default: "Thank you for your business." },
+    returnDeliveryMultiplier: { type: Number, default: 0.5, min: 0 },
   },
   { timestamps: true }
 );
