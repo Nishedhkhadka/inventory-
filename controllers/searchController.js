@@ -115,8 +115,18 @@ export const search = async (req, res) => {
         const grandTotal = Math.round((lineTotalSum + deliveryFee) * 100) / 100;
 
         const productNames = groupLines
-          .map((l) => l.product?.name)
+          .map((l) =>
+            l.product?.name
+              ? `${l.product.name}${l.color ? ` (${l.color})` : ""}`
+              : null
+          )
           .filter(Boolean);
+
+        const notes = groupLines.map((l) => l.notes).filter(Boolean).join(" ");
+        const invoiceRemarks = groupLines
+          .map((l) => l.invoiceRemarks)
+          .filter(Boolean)
+          .join(" ");
 
         return {
           _id: primary._id,
@@ -124,6 +134,9 @@ export const search = async (req, res) => {
           pointOfContact: primary.pointOfContact,
           billNo: primary.billNo,
           status: primary.status,
+          color: primary.color,
+          notes,
+          invoiceRemarks,
           product: {
             name:
               productNames.length > 1
