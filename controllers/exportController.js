@@ -4,7 +4,6 @@ import Sale from "../models/Sale.js";
 import Purchase from "../models/Purchase.js";
 import Product from "../models/Product.js";
 import Contact from "../models/Contact.js";
-import StockLog from "../models/StockLog.js";
 import { getPnLData } from "./pnlData.js";
 
 function dateRangeMatch(field, from, to) {
@@ -20,7 +19,10 @@ function dateRangeMatch(field, from, to) {
 }
 
 const money = (n) => Number(n || 0);
+const roundMoney = (n) => Math.round(money(n) * 100) / 100;
 
+// Shared between the standalone Sales export and the combined
+// export-everything workbook, so the two never drift apart.
 const SALES_COLUMNS = [
   { header: "Order", key: "orderId", width: 16 },
   { header: "Bill No", key: "billNo", width: 16 },
@@ -40,15 +42,22 @@ const SALES_COLUMNS = [
   { header: "Phone", key: "customerPhone", width: 16 },
   { header: "Payment", key: "paidStatus", width: 12 },
   { header: "Notes", key: "notes", width: 30 },
-  { header: "Invoice remarks", key: "invoiceRemarks", width: 30 },
 ];
 
 function salesRow(s) {
+  // null deliveryFeeCharged means "not recorded" (historical data) — kept
+  // as a blank cell rather than 0, and grandTotal is left as just the
+  // line total in that case rather than silently implying free delivery.
   const feeKnown =
     s.deliveryFeeCharged !== null && s.deliveryFeeCharged !== undefined;
+  const regularAmount = money(s.unitPrice) * money(s.quantity);
+  const computedDiscount = Math.max(
+    0,
+    roundMoney(regularAmount - money(s.lineTotal)),
+  );
   return {
     orderId: s.orderId || "",
-    billNo: s.billNo  || "",
+    billNo: s.billNo || "",
     product: s.product?.name || "—",
     color: s.color || "",
     status: s.status,
@@ -56,7 +65,10 @@ function salesRow(s) {
     quantity: s.quantity,
     unitPrice: money(s.unitPrice),
     lineTotal: money(s.lineTotal),
-    discount: money(s.discount),
+    discount:
+      s.discount !== undefined && s.discount !== null
+        ? money(s.discount)
+        : computedDiscount,
     deliveryFeeCharged: feeKnown ? money(s.deliveryFeeCharged) : "",
     deliveryCost: money(s.deliveryCost),
     grandTotal:
@@ -66,7 +78,6 @@ function salesRow(s) {
     customerPhone: s.customerPhone || "",
     paidStatus: s.paidStatus,
     notes: s.notes || "",
-    invoiceRemarks: s.invoiceRemarks || "",
   };
 }
 
@@ -118,12 +129,9 @@ const PRODUCT_COLUMNS = [
   { header: "Low stock alert", key: "lowStockAlert", width: 16 },
   { header: "Colour breakdown", key: "colors", width: 30 },
   { header: "Stock value", key: "stockValue", width: 14 },
-  { header: "Stock change reason", key: "stockChangeReason", width: 30 },
 ];
 
-function productRow(p, logsMap = new Map()) {
-  const logs = logsMap.get(p._id.toString()) || [];
-  const reasonText = logs.map((l) => `[${new Date(l.createdAt).toLocaleDateString()}] ${l.comment} (${l.previousStock}→${l.newStock})`).join(" | ");
+function productRow(p) {
   return {
     sku: p.sku || "",
     name: p.name,
@@ -134,7 +142,6 @@ function productRow(p, logsMap = new Map()) {
     lowStockAlert: p.lowStockAlert,
     colors: (p.colors || []).map((c) => `${c.name}: ${c.stock}`).join(", "),
     stockValue: money(p.currentStock * p.retailPrice),
-    stockChangeReason: reasonText || "",
   };
 }
 
@@ -144,7 +151,7 @@ const CONTACT_COLUMNS = [
   { header: "Company", key: "company", width: 22 },
   { header: "Phone", key: "phone", width: 16 },
   { header: "Email", key: "email", width: 26 },
-  { header: "Address", key: "address", width: 28 }, 
+  { header: "Address", key: "address", width: 28 },
   { header: "Notes", key: "notes", width: 32 },
 ];
 
@@ -160,6 +167,7 @@ function contactRow(contact) {
   };
 }
 
+// GET /api/sales/export?from=&to=&status =
 export const exportSales = async (req, res) => {
   try {
     const { from, to, status } = req.query;
@@ -192,6 +200,7 @@ export const exportSales = async (req, res) => {
   }
 };
 
+// GET /api/purchases/export?from=&to=&category=&status=
 export const exportPurchases = async (req, res) => {
   try {
     const { from, to, category, status } = req.query;
@@ -227,6 +236,7 @@ export const exportPurchases = async (req, res) => {
   }
 };
 
+// GET /api/analytics/pnl/export?from=&to=&format=xlsx|pdf
 export const exportPnL = async (req, res) => {
   try {
     const { from, to, format = "xlsx" } = req.query;
@@ -385,6 +395,7 @@ function sendPnLPdf(res, pnl) {
   doc.end();
 }
 
+// GET /api/products/export?type=&lowStockOnly=
 export const exportProducts = async (req, res) => {
   try {
     const { type, lowStockOnly } = req.query;
@@ -396,21 +407,12 @@ export const exportProducts = async (req, res) => {
       products = products.filter((p) => p.currentStock <= p.lowStockAlert);
     }
 
-    const productIds = products.map((p) => p._id);
-    const logs = await StockLog.find({ product: { $in: productIds } }).sort({ createdAt: -1 });
-    const logsMap = new Map();
-    logs.forEach((l) => {
-      const pid = l.product.toString();
-      if (!logsMap.has(pid)) logsMap.set(pid, []);
-      logsMap.get(pid).push(l);
-    });
-
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Inventory");
     sheet.columns = PRODUCT_COLUMNS;
     sheet.getRow(1).font = { bold: true };
 
-    products.forEach((p) => sheet.addRow(productRow(p, logsMap)));
+    products.forEach((p) => sheet.addRow(productRow(p)));
 
     res.setHeader(
       "Content-Type",
@@ -427,6 +429,11 @@ export const exportProducts = async (req, res) => {
   }
 };
 
+// GET /api/export/all?from=&to=
+// Workbook sheets — Sales, Expenses, Inventory, and Contacts — each using the
+// exact same columns as their standalone export, so this stays in sync.
+// from/to scope Sales and Expenses (transaction history); Inventory is the
+// current snapshot, and Contacts is the manual contact directory.
 export const exportAll = async (req, res) => {
   try {
     const { from, to } = req.query;
@@ -444,15 +451,6 @@ export const exportAll = async (req, res) => {
       Contact.find({ isActive: { $ne: false } }).sort({ name: 1 }),
     ]);
 
-    const productIds = products.map((p) => p._id);
-    const logs = await StockLog.find({ product: { $in: productIds } }).sort({ createdAt: -1 });
-    const logsMap = new Map();
-    logs.forEach((l) => {
-      const pid = l.product.toString();
-      if (!logsMap.has(pid)) logsMap.set(pid, []);
-      logsMap.get(pid).push(l);
-    });
-
     const workbook = new ExcelJS.Workbook();
 
     const salesSheet = workbook.addWorksheet("Sales");
@@ -468,7 +466,7 @@ export const exportAll = async (req, res) => {
     const inventorySheet = workbook.addWorksheet("Inventory");
     inventorySheet.columns = PRODUCT_COLUMNS;
     inventorySheet.getRow(1).font = { bold: true };
-    products.forEach((p) => inventorySheet.addRow(productRow(p, logsMap)));
+    products.forEach((p) => inventorySheet.addRow(productRow(p)));
 
     const contactsSheet = workbook.addWorksheet("Suppliers & contacts");
     contactsSheet.columns = CONTACT_COLUMNS;
