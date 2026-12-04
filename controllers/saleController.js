@@ -394,9 +394,30 @@ export const updateSale = async (req, res) => {
     delete updateData.billIssued;
     delete updateData.billIssuedAt;
 
+    const nextProductId = updateData.product
+      ? updateData.product.toString()
+      : oldProductId;
+
+    let oldProductName = oldProductId;
+    let newProductName = nextProductId;
+
+    if (nextProductId !== oldProductId) {
+      const products = await Product.find({
+        _id: { $in: [oldProductId, nextProductId] },
+      }).select("_id name");
+      const productNameMap = new Map(
+        products.map((p) => [p._id.toString(), p.name]),
+      );
+      oldProductName = productNameMap.get(oldProductId) || oldProductId;
+      newProductName = productNameMap.get(nextProductId) || nextProductId;
+    }
+
     // --- DETAILED FIELD-BY-FIELD COMPARISON FOR AUDIT LOGS ---
     const changeSummary = [];
 
+    if (nextProductId !== oldProductId) {
+      changeSummary.push(`Product: "${oldProductName}" → "${newProductName}"`);
+    }
     if (updateData.status !== undefined && updateData.status !== existing.status) {
       changeSummary.push(`Status: "${existing.status}" → "${updateData.status}"`);
     }
