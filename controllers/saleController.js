@@ -242,8 +242,8 @@ export const createSale = async (req, res) => {
  * POST /api/sales/batch
  */
 export const createBatchSales = async (req, res) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  let session = null;
+  let useTransaction = false;
 
   try {
     const { lines, shared } = req.body;
@@ -252,27 +252,52 @@ export const createBatchSales = async (req, res) => {
       return res.status(400).json({ message: "No order lines provided" });
     }
 
-    const createdSales = [];
+    const productIds = [...new Set(lines.map((l) => l.product).filter(Boolean))];
+    const products = await Product.find({ _id: { $in: productIds } }).select(
+      "_id name sku type retailPrice currentStock colors locationStocks",
+    );
+    const productMap = new Map(products.map((p) => [p._id.toString(), p]));
 
     for (const line of lines) {
-      const product = await Product.findById(line.product).session(session);
-      if (!product) {
-        throw new Error(`Product not found: ${line.product}`);
+      if (!productMap.has(String(line.product))) {
+        return res
+          .status(400)
+          .json({ message: `Product not found: ${line.product}` });
       }
+    }
 
-      const data = {
-        ...shared,
-        ...line,
-        billNo:
-          shared.billNo === undefined ||
-          shared.billNo === null ||
-          String(shared.billNo).trim() === ""
+    const normalizedBillNo =
+      shared?.billNo === undefined ||
+      shared?.billNo === null ||
+      String(shared.billNo).trim() === ""
+        ? null
+        : String(shared.billNo).trim();
+
+    try {
+      session = await mongoose.startSession();
+      session.startTransaction();
+      useTransaction = true;
+    } catch {
+      session = null;
+      useTransaction = false;
+    }
+
+    const docsToInsert = lines.map((line) => ({
+      ...shared,
+      ...line,
+      billNo:
+        line.billNo !== undefined
+          ? line.billNo === null || String(line.billNo).trim() === ""
             ? null
-            : String(shared.billNo).trim(),
-      };
+            : String(line.billNo).trim()
+          : normalizedBillNo,
+    }));
 
-      const [sale] = await Sale.create([data], { session });
+    const insertedSales = await Sale.insertMany(docsToInsert, {
+      ...(useTransaction && session ? { session } : {}),
+    });
 
+    for (const sale of insertedSales) {
       await reconcileStockForSale({
         productId: sale.product,
         oldStatus: null,
@@ -281,34 +306,55 @@ export const createBatchSales = async (req, res) => {
         newQuantity: sale.quantity,
         newColor: sale.color || null,
         newLocationId: sale.location || null,
+        session: useTransaction ? session : null,
       });
+    }
 
-      await logAudit({
+    const auditEntries = insertedSales.map((sale) => {
+      const prod = productMap.get(sale.product.toString());
+      return {
+        entityType: "Sale",
         entityId: sale._id,
         orderId: sale.orderId,
         action: "CREATE",
-        changes: `Batch order line created for ${product.name} (Qty: ${sale.quantity})`,
+        changes: `Batch order line created for ${prod?.name || sale.product} (Qty: ${sale.quantity})`,
         performedBy: req.user?.username || "System",
-        session,
-      });
+      };
+    });
 
-      const populated = await sale.populate({
-        path: "product",
-        select: "name sku type retailPrice currentStock colors locationStocks",
-        session,
+    if (auditEntries.length > 0) {
+      await AuditLog.insertMany(auditEntries, {
+        ...(useTransaction && session ? { session } : {}),
       });
-
-      createdSales.push(populated);
     }
 
-    await session.commitTransaction();
-    session.endSession();
+    if (useTransaction && session) {
+      await session.commitTransaction();
+      session.endSession();
+    }
 
-    res.status(201).json(createdSales);
+    const createdIds = insertedSales.map((s) => s._id);
+    const populatedSales = await Sale.find({ _id: { $in: createdIds } })
+      .populate(
+        "product",
+        "name sku type retailPrice currentStock colors locationStocks",
+      )
+      .populate("location", "name isDefault");
+
+    const orderMap = new Map(
+      createdIds.map((id, idx) => [id.toString(), idx]),
+    );
+    populatedSales.sort(
+      (a, b) => (orderMap.get(a._id.toString()) ?? 0) - (orderMap.get(b._id.toString()) ?? 0),
+    );
+
+    res.status(201).json(populatedSales);
   } catch (err) {
-    await session.abortTransaction();
-    session.endSession();
-    console.error("createBatchSales transaction error:", err);
+    if (useTransaction && session) {
+      await session.abortTransaction().catch(() => {});
+      session.endSession();
+    }
+    console.error("createBatchSales error:", err);
     res.status(400).json({ message: err.message });
   }
 };

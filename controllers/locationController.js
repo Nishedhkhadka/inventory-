@@ -1,4 +1,5 @@
 import Location from "../models/Location.js";
+import { resetDefaultLocationCache } from "../services/inventoryService.js";
 
 // GET /api/locations
 export const getLocations = async (req, res) => {
@@ -29,6 +30,10 @@ export const createLocation = async (req, res) => {
       isDefault: Boolean(isDefault),
     });
 
+    if (location.isDefault) {
+      resetDefaultLocationCache(location._id);
+    }
+
     res.status(201).json(location);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -46,7 +51,10 @@ export const updateLocation = async (req, res) => {
     }
 
     if (isDefault) {
-      await Location.updateMany({ _id: { $ne: req.params.id } }, { isDefault: false });
+      await Location.updateMany(
+        { _id: { $ne: req.params.id } },
+        { isDefault: false },
+      );
     }
 
     if (name !== undefined) location.name = name.trim();
@@ -54,6 +62,13 @@ export const updateLocation = async (req, res) => {
     if (isDefault !== undefined) location.isDefault = Boolean(isDefault);
 
     await location.save();
+
+    if (location.isDefault) {
+      resetDefaultLocationCache(location._id);
+    } else if (isDefault === false) {
+      resetDefaultLocationCache(null);
+    }
+
     res.json(location);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -69,10 +84,14 @@ export const deleteLocation = async (req, res) => {
     }
 
     if (location.isDefault) {
-      return res.status(400).json({ message: "Cannot delete the default fulfillment location. Set another location as default first." });
+      return res.status(400).json({
+        message:
+          "Cannot delete the default fulfillment location. Set another location as default first.",
+      });
     }
 
     await location.deleteOne();
+    resetDefaultLocationCache(null);
     res.json({ message: "Location deleted successfully." });
   } catch (err) {
     res.status(500).json({ message: err.message });

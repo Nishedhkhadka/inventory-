@@ -1,8 +1,34 @@
 import Product from "../models/Product.js";
 import Location from "../models/Location.js";
 
+let cachedDefaultLocationId = null;
+
+export function resetDefaultLocationCache(nextLocationId = null) {
+  cachedDefaultLocationId = nextLocationId || null;
+}
+
+async function getDefaultLocationId(session = null) {
+  if (cachedDefaultLocationId) {
+    const checkQuery = Location.findById(cachedDefaultLocationId).select("_id isDefault");
+    if (session) checkQuery.session(session);
+    const existing = await checkQuery;
+    if (existing && existing.isDefault) {
+      return existing._id;
+    }
+    cachedDefaultLocationId = null;
+  }
+
+  const query = Location.findOne({ isDefault: true }).select("_id");
+  if (session) query.session(session);
+  const defaultLoc = await query;
+  if (defaultLoc) {
+    cachedDefaultLocationId = defaultLoc._id;
+  }
+  return cachedDefaultLocationId;
+}
+
 /**
- * Backfills all products without location-specific inventory 
+ * Backfills all products without location-specific inventory
  * so that their stock and colour variants reside in the default location.
  */
 export async function initializeDefaultLocationStocks() {
@@ -15,6 +41,7 @@ export async function initializeDefaultLocationStocks() {
         isDefault: true,
       });
     }
+    cachedDefaultLocationId = defaultLoc._id;
 
     const products = await Product.find({});
 
@@ -27,7 +54,7 @@ export async function initializeDefaultLocationStocks() {
             (ls) =>
               ls.location &&
               ls.location.toString() === defaultLoc._id.toString() &&
-              ls.color === colorObj.name
+              ls.color === colorObj.name,
           );
 
           if (!exists) {
@@ -45,7 +72,7 @@ export async function initializeDefaultLocationStocks() {
           (ls) =>
             ls.location &&
             ls.location.toString() === defaultLoc._id.toString() &&
-            (!ls.color || ls.color === "")
+            (!ls.color || ls.color === ""),
         );
 
         if (!exists) {
@@ -68,64 +95,61 @@ export async function initializeDefaultLocationStocks() {
   }
 }
 
-async function applyStockDelta(productId, delta, color = null, locationId = null) {
+async function applyStockDelta(
+  productId,
+  delta,
+  color = null,
+  locationId = null,
+  session = null,
+) {
   if (!delta) return null;
 
   const colorName = color ? String(color).trim() : "";
+  const targetLocationId = locationId || (await getDefaultLocationId(session));
 
-  let targetLocationId = locationId;
-  if (!targetLocationId) {
-    const defaultLoc = await Location.findOne({ isDefault: true });
-    if (defaultLoc) targetLocationId = defaultLoc._id;
-  }
+  const query = Product.findById(productId);
+  if (session) query.session(session);
+  const product = await query;
+  if (!product) return null;
 
-  if (colorName) {
-    const prodCheck = await Product.findOne({ _id: productId, "colors.name": colorName });
-    if (prodCheck) {
-      const targetColor = prodCheck.colors.find((c) => c.name === colorName);
-      const newColorStock = Math.max(0, (targetColor?.stock || 0) + delta);
-      await Product.updateOne(
-        { _id: productId, "colors.name": colorName },
-        { $set: { "colors.$.stock": newColorStock } }
-      );
+  if (colorName && Array.isArray(product.colors)) {
+    const colorEntry = product.colors.find((c) => c.name === colorName);
+    if (colorEntry) {
+      colorEntry.stock = Math.max(0, (colorEntry.stock || 0) + delta);
     }
   }
 
-  const productDoc = await Product.findById(productId);
-  if (productDoc) {
-    const newGlobalStock = Math.max(0, (productDoc.currentStock || 0) + delta);
-    await Product.updateOne({ _id: productId }, { $set: { currentStock: newGlobalStock } });
-  }
+  product.currentStock = Math.max(0, (product.currentStock || 0) + delta);
 
   if (targetLocationId) {
-    const freshProduct = await Product.findById(productId);
-    if (freshProduct) {
-      if (!freshProduct.locationStocks) freshProduct.locationStocks = [];
+    if (!Array.isArray(product.locationStocks)) {
+      product.locationStocks = [];
+    }
 
-      const locMatchIndex = freshProduct.locationStocks.findIndex(
-        (ls) =>
-          ls.location &&
-          ls.location.toString() === targetLocationId.toString() &&
-          (ls.color || "") === colorName
+    const locMatchIndex = product.locationStocks.findIndex(
+      (ls) =>
+        ls.location &&
+        ls.location.toString() === targetLocationId.toString() &&
+        (ls.color || "") === colorName,
+    );
+
+    if (locMatchIndex > -1) {
+      const existingStock = product.locationStocks[locMatchIndex].stock || 0;
+      product.locationStocks[locMatchIndex].stock = Math.max(
+        0,
+        existingStock + delta,
       );
-
-      if (locMatchIndex > -1) {
-        const existingStock = freshProduct.locationStocks[locMatchIndex].stock || 0;
-        const updatedLocStock = Math.max(0, existingStock + delta);
-        freshProduct.locationStocks[locMatchIndex].stock = updatedLocStock;
-      } else {
-        freshProduct.locationStocks.push({
-          location: targetLocationId,
-          color: colorName,
-          stock: Math.max(0, delta),
-        });
-      }
-
-      await freshProduct.save();
+    } else {
+      product.locationStocks.push({
+        location: targetLocationId,
+        color: colorName,
+        stock: Math.max(0, delta),
+      });
     }
   }
 
-  return Product.findById(productId);
+  await product.save(session ? { session } : undefined);
+  return product;
 }
 
 function saleStockEffect(status, quantity) {
@@ -147,6 +171,7 @@ export async function reconcileStockForSale({
   newQuantity = 0,
   newColor = null,
   newLocationId = null,
+  session = null,
 }) {
   const before = oldStatus ? saleStockEffect(oldStatus, oldQuantity) : 0;
   const after = newStatus ? saleStockEffect(newStatus, newQuantity) : 0;
@@ -154,14 +179,18 @@ export async function reconcileStockForSale({
   if (before === 0 && after === 0) return null;
 
   if (oldColor !== newColor || String(oldLocationId) !== String(newLocationId)) {
-    if (before !== 0) await applyStockDelta(productId, -before, oldColor, oldLocationId);
-    if (after !== 0) await applyStockDelta(productId, after, newColor, newLocationId);
+    if (before !== 0) {
+      await applyStockDelta(productId, -before, oldColor, oldLocationId, session);
+    }
+    if (after !== 0) {
+      await applyStockDelta(productId, after, newColor, newLocationId, session);
+    }
     return null;
   }
 
   const delta = after - before;
   if (delta === 0) return null;
-  return applyStockDelta(productId, delta, newColor, newLocationId);
+  return applyStockDelta(productId, delta, newColor, newLocationId, session);
 }
 
 export async function reconcileStockForPurchase({
@@ -176,21 +205,28 @@ export async function reconcileStockForPurchase({
   newColor = null,
   newLocationId = null,
   newHasProduct = false,
+  session = null,
 }) {
-  const before = oldStatus && oldHasProduct ? purchaseStockEffect(oldStatus, oldQuantity, true) : 0;
-  const after = newStatus && newHasProduct ? purchaseStockEffect(newStatus, newQuantity, true) : 0;
+  const before =
+    oldStatus && oldHasProduct ? purchaseStockEffect(oldStatus, oldQuantity, true) : 0;
+  const after =
+    newStatus && newHasProduct ? purchaseStockEffect(newStatus, newQuantity, true) : 0;
 
   if (before === 0 && after === 0) return null;
 
   if (oldColor !== newColor || String(oldLocationId) !== String(newLocationId)) {
-    if (before !== 0) await applyStockDelta(productId, -before, oldColor, oldLocationId);
-    if (after !== 0) await applyStockDelta(productId, after, newColor, newLocationId);
+    if (before !== 0) {
+      await applyStockDelta(productId, -before, oldColor, oldLocationId, session);
+    }
+    if (after !== 0) {
+      await applyStockDelta(productId, after, newColor, newLocationId, session);
+    }
     return null;
   }
 
   const delta = after - before;
   if (delta === 0) return null;
-  return applyStockDelta(productId, delta, newColor, newLocationId);
+  return applyStockDelta(productId, delta, newColor, newLocationId, session);
 }
 
 /**
@@ -207,9 +243,11 @@ export async function reconcileCostPriceForPurchase({
   newCost = 0,
   newHasProduct = false,
 }) {
-  const beforeUnits = oldStatus === "Delivered" && oldHasProduct ? oldQuantity : 0;
-  const afterUnits = newStatus === "Delivered" && newHasProduct ? newQuantity : 0;
-  
+  const beforeUnits =
+    oldStatus === "Delivered" && oldHasProduct ? oldQuantity : 0;
+  const afterUnits =
+    newStatus === "Delivered" && newHasProduct ? newQuantity : 0;
+
   const beforeTotalCost = beforeUnits > 0 ? oldCost : 0;
   const afterTotalCost = afterUnits > 0 ? newCost : 0;
 
