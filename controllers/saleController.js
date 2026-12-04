@@ -334,14 +334,15 @@ export const updateSale = async (req, res) => {
 
     const updateData = { ...req.body };
 
-    if (
-      updateData.billNo === undefined ||
-      updateData.billNo === null ||
-      String(updateData.billNo).trim() === ""
-    ) {
-      updateData.billNo = null;
-    } else {
-      updateData.billNo = String(updateData.billNo).trim();
+    if (Object.prototype.hasOwnProperty.call(req.body, "billNo")) {
+      if (
+        updateData.billNo === null ||
+        String(updateData.billNo).trim() === ""
+      ) {
+        updateData.billNo = null;
+      } else {
+        updateData.billNo = String(updateData.billNo).trim();
+      }
     }
 
     delete updateData.billIssued;
