@@ -581,10 +581,11 @@ export async function runExcelImport(workbook, { reset = false } = {}) {
       );
     }
 
+    const status = guessPurchaseStatus(row.status);
     const quantity = toNumber(row.quantity, 0);
     const cost = toNumber(row.cost, 0);
 
-    if (matchedProduct && quantity > 0 && cost > 0) {
+    if (matchedProduct && status === "Delivered" && quantity > 0 && cost > 0) {
       const acc = costAccumulator.get(matchedProduct._id.toString()) || {
         totalCost: 0,
         totalQty: 0,
@@ -606,7 +607,7 @@ export async function runExcelImport(workbook, { reset = false } = {}) {
       product: matchedProduct ? matchedProduct._id : undefined,
       productName: itemName,
       color: String(row.color || "").trim() || undefined,
-      status: guessPurchaseStatus(row.status),
+      status,
       quantity: quantity || undefined,
       orderDate: toDate(row.orderDate),
       arriveBy: toDate(row.arriveBy),
@@ -631,6 +632,9 @@ export async function runExcelImport(workbook, { reset = false } = {}) {
 
   for (const [productId, acc] of costAccumulator) {
     if (acc.totalQty <= 0) continue;
+    const product = await Product.findById(productId);
+    if (!product) continue;
+    if (product.costPrice && product.costPrice > 0) continue;
     const avgCost = acc.totalCost / acc.totalQty;
     await Product.findByIdAndUpdate(productId, {
       costPrice: Math.round(avgCost * 100) / 100,
