@@ -247,7 +247,7 @@ export const createPurchase = async (req, res) => {
           if (product) payload.productName = payload.productName || product.name;
         }
         const purchase = await Purchase.create(payload);
-        if (purchase.product) {
+        if (purchase.product && purchase.status === "Delivered") {
           await reconcileCostPriceForPurchase({
             productId: purchase.product,
             oldStatus: null,
@@ -259,6 +259,8 @@ export const createPurchase = async (req, res) => {
             newCost: purchase.cost || 0,
             newHasProduct: true,
           });
+        }
+        if (purchase.product) {
           await reconcileStockForPurchase({
             productId: purchase.product,
             oldStatus: null,
@@ -285,7 +287,7 @@ export const createPurchase = async (req, res) => {
 
     const purchase = await Purchase.create(body);
 
-    if (purchase.product) {
+    if (purchase.product && purchase.status === "Delivered") {
       await reconcileCostPriceForPurchase({
         productId: purchase.product,
         oldStatus: null,
@@ -297,6 +299,9 @@ export const createPurchase = async (req, res) => {
         newCost: purchase.cost || 0,
         newHasProduct: true,
       });
+    }
+
+    if (purchase.product) {
       await reconcileStockForPurchase({
         productId: purchase.product,
         oldStatus: null,

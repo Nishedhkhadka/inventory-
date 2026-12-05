@@ -230,7 +230,9 @@ export async function reconcileStockForPurchase({
 }
 
 /**
- * Implements Perpetual Weighted Average Inventory Costing with absolute net financial valuation deltas.
+ * Implements Perpetual Weighted Average Inventory Costing strictly for
+ * "Delivered" inventory purchases. Purchases still in "Ordered" or any
+ * non-delivered state do not affect product costPrice.
  */
 export async function reconcileCostPriceForPurchase({
   productId,
@@ -243,13 +245,20 @@ export async function reconcileCostPriceForPurchase({
   newCost = 0,
   newHasProduct = false,
 }) {
-  const beforeUnits =
-    oldStatus === "Delivered" && oldHasProduct ? oldQuantity : 0;
-  const afterUnits =
-    newStatus === "Delivered" && newHasProduct ? newQuantity : 0;
+  const isOldDelivered = oldStatus === "Delivered" && oldHasProduct;
+  const isNewDelivered = newStatus === "Delivered" && newHasProduct;
 
-  const beforeTotalCost = beforeUnits > 0 ? oldCost : 0;
-  const afterTotalCost = afterUnits > 0 ? newCost : 0;
+  // Ignore non-delivered purchases (e.g., "Ordered") so undelivered stock
+  // never distorts the product's unit cost price.
+  if (!isOldDelivered && !isNewDelivered) {
+    return null;
+  }
+
+  const beforeUnits = isOldDelivered ? Number(oldQuantity) || 0 : 0;
+  const afterUnits = isNewDelivered ? Number(newQuantity) || 0 : 0;
+
+  const beforeTotalCost = beforeUnits > 0 ? Number(oldCost) || 0 : 0;
+  const afterTotalCost = afterUnits > 0 ? Number(newCost) || 0 : 0;
 
   const netUnits = afterUnits - beforeUnits;
   const netCostDelta = afterTotalCost - beforeTotalCost;
