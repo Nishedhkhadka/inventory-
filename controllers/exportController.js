@@ -473,6 +473,11 @@ export const exportAll = async (req, res) => {
     contactsSheet.getRow(1).font = { bold: true };
     contacts.forEach((contact) => contactsSheet.addRow(contactRow(contact)));
 
+    const exportDate =
+      typeof to === "string" && /^\d{4}-\d{2}-\d{2}$/.test(to.trim())
+        ? to.trim()
+        : new Date().toISOString().slice(0, 10);
+
     res.setHeader(
       "Cache-Control",
       "no-store, no-cache, must-revalidate, proxy-revalidate",
@@ -485,7 +490,7 @@ export const exportAll = async (req, res) => {
     );
     res.setHeader(
       "Content-Disposition",
-      "attachment; filename=zeno-full-export.xlsx",
+      `attachment; filename="zeno ${exportDate}.xlsx"`,
     );
     await workbook.xlsx.write(res);
     res.end();
